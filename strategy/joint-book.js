@@ -98,19 +98,69 @@ function impliedReturns(book, { beta, market, idio, shared }) {
   return mu;
 }
 
+// Does the recent relative move agree with the longer forecast? Re-estimate
+// the market component on the observed prefix using the current loadings.
+// Subtract the typical lagged move so persistent drift is not counted twice.
+function confirmation({ n, r, beta, own }, drift) {
+  const weights = beta.map((b, i) => b / own[i]);
+  const precision = exposure(weights, beta);
+  const lag = new Float64Array(M), sum = new Float64Array(M), squares = new Float64Array(M);
+  const span = 24;
+  for (let t = 0; t < n; t++) {
+    let market = 0;
+    for (let i = 0; i < M; i++) market += r[t * M + i] * weights[i] / precision;
+    for (let i = 0; i < M; i++) {
+      const residual = r[t * M + i] - market * beta[i];
+      sum[i] += lag[i];
+      squares[i] += residual * residual;
+      lag[i] = lag[i] * (1 - 1 / span) + residual;
+    }
+  }
+  let alignment = 0, energy = 0;
+  for (let i = 0; i < M; i++) {
+    const variance = squares[i] / n + 1e-12;
+    alignment += drift[i] * (lag[i] - sum[i] / n) / variance;
+    energy += drift[i] ** 2 / variance;
+  }
+  return alignment / sqrt(1e-9 + energy * span / 2);
+}
+
+// Scale a market-neutral forecast against the capital and residual risk
+// already carried by the reference. Give recent direction a minority vote.
+function convictionSignal(vol, { beta, idio, mu }, reference) {
+  let loading = 0, precision = 0, risk = 0;
+  for (let i = 0; i < M; i++) {
+    loading += beta[i] * mu[i] / idio[i];
+    precision += beta[i] ** 2 / idio[i];
+    risk += reference[i] ** 2 * idio[i];
+  }
+  const drift = mu.map((x, i) => x - beta[i] * loading / precision);
+  const energy = drift.reduce((s, x, i) => s + x * x / idio[i], 0);
+  const used = 0.5 * (grossOf(reference) / 0.6 + sqrt(8760 * risk) / 0.14);
+  const capacity = sqrt(8760 * energy) / 8 + 0.55 - used;
+  return Math.tanh(0.7 * capacity + 0.21 * (confirmation(vol, drift) - 1));
+}
+
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook() {
   const vol = createVolatility(), variance = new Float64Array(M);
-  let held = new Float64Array(M), elapsed = -1, stressed = 0;
+  let held = new Float64Array(M), elapsed = -1, stressed = 0, signal = 0, previous = 0;
 
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const reading = convictionSignal(vol, view, reference);
+    const decay = elapsed ? Math.exp(-(elapsed - previous) / 60) : 0;
+    signal = decay * signal + (1 - decay) * reading;
+    previous = elapsed;
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => (1 + 0.45 * signal) * (x + REFERENCE * implied[i])),
+      // Keep exposure in quieter assets and limit churn in large positions.
+      v: view.idio.map((x) => aversion * x * (1 - 0.12 * min(1, 0.000012 / x))),
+      k: costs.map((c, i) => (c / hold) * (1 + 0.35 * min(1, M * abs(held[i])))),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
