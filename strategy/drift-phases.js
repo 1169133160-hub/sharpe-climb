@@ -25,9 +25,40 @@ const ROUNDS = 6;
 const LASTING = 0.75; // share of the present phase's excess that the coming days keep on average
 const FADING = 0.0005; // per hour: what an old hour still says about the drift of today
 
+// Estimate how much of a past move was a shock rather than a persistent
+// drift. A shock raises conditional variance in the following hours. Work
+// backward only through bars already closed when this forecast is requested.
+// Store the adjustment before incorporating the current bar's surprises.
+function shockFootprint({ n, beta, mv, iv, r, ok, v }) {
+  const discount = new Float64Array(n * M), memory = new Float64Array(M);
+  for (let t = n - 1; t >= 0; t--) {
+    const row = t * M;
+    let precision = 1 / mv[t], weighted = 0;
+    for (let i = 0; i < M; i++) {
+      const loading = beta[i] / iv[row + i];
+      weighted += loading * r[row + i];
+      precision += loading * beta[i];
+    }
+    for (let i = 0; i < M; i++) {
+      const j = row + i;
+      discount[j] = max(-0.7, Math.min(0.7, memory[i]));
+      memory[i] *= 0.875;
+      if (!ok[t]) continue;
+      const residual = r[j] - beta[i] * weighted / precision;
+      const z2 = (residual ** 2 + beta[i] ** 2 / precision) / iv[j];
+      const total = iv[j] + beta[i] ** 2 * mv[t], q = r[j] ** 2 / total;
+      // Correct the range for the part explained by a large close-to-close move.
+      const width = v[j] / (total * (1 - 0.132 * q / (1 + 0.16 * q)));
+      const surprise = (NU + 1) * z2 / (NU + z2) - 1;
+      memory[i] += 0.07 * (surprise + 4 * (Math.min(4, width) - 1) * iv[j] / total);
+    }
+  }
+  return discount;
+}
+
 // Adds one hour. The market move is taken out with its own uncertainty, Student weights tame the tails. JITOSOL is read as
 // its move beyond k * SOL, whose shock is its own; score and information are then carried back to both drifts.
-function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }) {
+function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }, discount) {
   const row = t * M, k = link * sqrt(iv[row + JITOSOL] / iv[row + SOL]), keep = exp(-FADING * (n - 1 - t));
   const y = r.slice(row, row + M), v = iv.slice(row, row + M), b = beta.slice(), w = new Float64Array(M).fill(1);
   y[JITOSOL] -= k * y[SOL];
@@ -40,7 +71,7 @@ function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }) {
     for (let i = 0; i < M; i++) {
       const e = y[i] - b[i] * num / den;
       w[i] = (NU + 1) / (NU + e * e / v[i]);
-      g[i] = w[i] * e / v[i];
+      g[i] = w[i] * e / v[i] * (1 - discount[row + i]);
     }
   }
   let den = MARKET_INFORMATION / mv[t];
@@ -59,6 +90,7 @@ function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }) {
 // Scores and information of the drifts and the bars' log odds of a trend, summed over blocks inside or outside stress.
 function readBlocks(vol, link) {
   const { n, ok, stress, odds } = vol, blocks = [];
+  const discount = shockFootprint(vol);
   let block = null;
   for (let t = 0; t < n; t++) {
     if (!block || block.stressed !== stress[t] || block.hours === BLOCK) {
@@ -67,7 +99,7 @@ function readBlocks(vol, link) {
     }
     block.hours++;
     block.odds += odds[t];
-    if (ok[t]) addHour(vol, t, link, block);
+    if (ok[t]) addHour(vol, t, link, block, discount);
   }
   return blocks;
 }
