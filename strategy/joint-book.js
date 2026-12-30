@@ -109,8 +109,16 @@ export function createJointBook() {
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
+    // Frequent small revisions of large positions can pay the spread twice.
+    // Widen the no-trade band up to an equal share of the gross limit.
+    // Do not slow down initial entry or emergency risk reductions.
+    const tradePenalty = costs.map((cost, i) => {
+      const size = min(1, M * abs(held[i]));
+      const buffer = elapsed > 0 && !stressed ? 0.48 * size : 0;
+      return (cost / hold) * (1 + buffer);
+    });
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: tradePenalty,
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
