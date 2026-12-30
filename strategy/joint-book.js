@@ -98,19 +98,48 @@ function impliedReturns(book, { beta, market, idio, shared }) {
   return mu;
 }
 
+// Compare the opportunity in relative moves with the risk already in the
+// reference book. Remove the common market direction by weighted least
+// squares so a broad rally alone cannot masquerade as eight signals.
+function relativeBudget({ beta, idio, mu }, reference) {
+  let loading = 0, precision = 0, risk = 0;
+  for (let i = 0; i < M; i++) {
+    loading += beta[i] * mu[i] / idio[i];
+    precision += beta[i] ** 2 / idio[i];
+    risk += reference[i] ** 2 * idio[i];
+  }
+  const marketMove = loading / max(precision, 1e-12);
+  let energy = 0;
+  for (let i = 0; i < M; i++) {
+    energy += (mu[i] - marketMove * beta[i]) ** 2 / idio[i];
+  }
+  // Annualised signal per eight units of Sharpe. Charge equally for
+  // capital tied up and for residual volatility, relative to a 60% book
+  // and about 14% annual residual volatility. Bound isolated surprises.
+  const opportunity = sqrt(8760 * energy) / 8;
+  const used = 0.5 * (grossOf(reference) / 0.6 + sqrt(8760 * risk) / 0.14);
+  return Math.tanh(opportunity + 0.55 - used);
+}
+
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook() {
   const vol = createVolatility(), variance = new Float64Array(M);
-  let held = new Float64Array(M), elapsed = -1, stressed = 0;
+  let held = new Float64Array(M), elapsed = -1, stressed = 0, budget = 0;
 
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const reading = relativeBudget(view, reference);
+    budget = elapsed === 0 ? reading : 0.8 * budget + 0.2 * reading;
+    const conviction = 1 + 0.45 * budget;
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => conviction * (x + REFERENCE * implied[i])),
+      v: view.idio.map((x) => aversion * x),
+      // Charge for churn in existing positions as the forecast evolves.
+      k: costs.map((c, i) => (c / hold) * (1 + 0.4 * min(1, M * abs(held[i])))),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
