@@ -4,6 +4,7 @@
 // hedge are settled once, on the result.
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
+import { createShockSignal } from './shock-evidence.js';
 import { SYMBOLS } from './universe.js';
 import { barVariance, createVolatility } from './volatility.js';
 
@@ -101,16 +102,21 @@ function impliedReturns(book, { beta, market, idio, shared }) {
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook() {
   const vol = createVolatility(), variance = new Float64Array(M);
+  const assess = createShockSignal();
   let held = new Float64Array(M), elapsed = -1, stressed = 0;
 
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const { correction, multiplier } = assess(vol, view, reference);
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => (x + REFERENCE * implied[i] + correction[i]) * multiplier),
+      // Offset some of the exposure lost to the wider band on large positions.
+      v: view.idio.map((x) => aversion * x * 0.976),
+      k: costs.map((c, i) => (c / hold) * (1 + 0.24 * min(1, M * abs(held[i])))),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
