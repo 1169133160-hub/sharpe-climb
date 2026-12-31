@@ -8,6 +8,7 @@ import { createDriftState, driftAlpha, driftConfidence, updateDriftState } from 
 import { createJointBook } from './joint-book.js';
 import { solveL1QP } from './optimizer.js';
 import { baseStressCovariance, stressCovariance } from './risk.js';
+import { createTilt } from './tilt.js';
 import { FEE_BPS, REFERENCE_TRADE_USDC, SLIPPAGE_BPS, SYMBOLS } from './universe.js';
 
 const M = SYMBOLS.length;
@@ -229,6 +230,7 @@ function blendReference(holder, drift, headVec, chalVec, weight, costs, tUse, la
 
 export function createStrategy() {
   const joint = createJointBook();
+  const tilt = createTilt();
   const estimate = createForecast(joint);
   const execute = createExecution();
   const baseline = createBaselineSleeve();
@@ -265,7 +267,7 @@ export function createStrategy() {
         book = quantiseWeights(execute(forecast, reference, rawHead, costs, hour.t));
       }
       const final = joint.decide((hour.t / HOUR_MS) % 24, costs, book);
-      return final ? quantiseWeights(final) : { ...book };
+      return tilt.step(hour, final ? quantiseWeights(final) : book);
     },
   };
 }
