@@ -168,8 +168,8 @@ function updateDepthState(st, xLogD) {
   }
 }
 
-/** Create causal trust-region overlay state for fast-drift and pool liquidity-flow alpha. */
-export function createOverlay() {
+/** Create causal trust-region overlay state for fast-drift and pool liquidity-flow alpha; readOwnDrifts gives own-drift.js's reading of an hour. */
+export function createOverlay(readOwnDrifts) {
   const st = {
     lpPrev: new Float64Array(M),
     varSlow: new Float64Array(M).fill(1e-4),
@@ -188,7 +188,7 @@ export function createOverlay() {
     tmpDiff: new Float64Array(M),
     nObs: 0,
   };
-  const lean = createLean(), both = createBothDrifts();
+  const lean = createLean(readOwnDrifts), both = createBothDrifts(readOwnDrifts);
   let sigma = null, held = new Float64Array(M), ready = false, carried = false, hasHeld = false, elapsed = -1;
 
   function observe(hour, lp) {

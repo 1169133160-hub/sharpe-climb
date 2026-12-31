@@ -108,5 +108,5 @@ export function createTideStep() {
     return out;
   }
 
-  return { step };
+  return { step, tide };
 }

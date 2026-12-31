@@ -3,7 +3,6 @@
 // book. A smooth quartic distance price rises when cumulative move approaches its soft target so paths with persistent
 // drifts stay safely inside the move budget even after downstream tilts.
 import { distance, grossOf, settle } from './descent.js';
-import { createOwnDrifts } from './own-drift.js';
 import { JITOSOL, SOL } from './pair.js';
 import { SYMBOLS } from './universe.js';
 
@@ -90,8 +89,7 @@ function quantiseWithinOne(vec, refMicro) {
 }
 
 /** `observe` takes a closed hour, `decide` the answer to it and what a trade costs by symbol; it returns the answer moved. */
-export function createLean() {
-  const readOwnDrifts = createOwnDrifts();
+export function createLean(readOwnDrifts) {
   const first = createStage(FIRST_STAGE), second = createStage(SECOND_STAGE);
   const center0 = new Float64Array(M), center1 = new Float64Array(M), refMicro = new Int32Array(M);
   let own = null;

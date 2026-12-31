@@ -7,7 +7,6 @@
 // own last weights, and the answer goes the share LEAN of the way to it.
 import { settle } from './descent.js';
 import { createFlow } from './flow.js';
-import { createOwnDrifts } from './own-drift.js';
 import { SYMBOLS } from './universe.js';
 
 const { log, trunc } = Math;
@@ -22,8 +21,8 @@ const AWAY = 0.00023; // hourly return asked of a unit of distance from the answ
 const LEAN = 0.45; // how far the answer goes towards the book
 
 /** `observe` takes a closed hour, `decide` the answer to it, the covariance and what a trade costs; it returns the answer moved. */
-export function createBothDrifts() {
-  const flow = createFlow(), readOwnDrifts = createOwnDrifts();
+export function createBothDrifts(readOwnDrifts) {
+  const flow = createFlow();
   const Q = new Float64Array(M * M), a = new Float64Array(M), book = new Float64Array(M);
   let own = null, far = null;
 
