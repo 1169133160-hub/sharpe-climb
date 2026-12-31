@@ -14,7 +14,8 @@ const WARMUP = 168;
 const WINDOW = 504; // scored hours
 const EVERY = 12; // hours between two decisions, besides the switches of the stress regime
 const AVERSION = 38; // risk aversion per unit of hourly variance
-const REFERENCE = 55; // the same for the reference book, which keeps the result closer to it than an even share would
+const REFERENCE = 55; // base precision for the other sleeves, adjusted with the history of each path
+const RISK_BUDGET = 1.15; // increase exposure inside the optimizer, subject to the same gross cap
 const HOLD = 67; // hours over which a trade has to earn its cost, growing with the cube root of the prefix
 const WIND_DOWN = 100; // hours before the end from which trades have less and less time to pay
 const STRESS_HOLD = 0.28;
@@ -107,18 +108,18 @@ export function createJointBook() {
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
-    const relative = relativeView(vol, view, reference, elapsed, stressed);
+    const relative = relativeView(vol, view, reference, held, elapsed);
     // Adjust exposure more slowly than the cross-sectional forecast.
-    tilt = elapsed === 0 ? relative.tilt : 0.8 * tilt + 0.2 * relative.tilt;
-    const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
+    tilt = elapsed === 0 ? relative.tilt : 0.85 * tilt + 0.15 * relative.tilt;
+    const anchor = REFERENCE * relative.anchor;
+    const aversion = (AVERSION * (stressed ? STRESS_AVERSION : 1) + anchor) / RISK_BUDGET;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => (x + REFERENCE * implied[i] + 0.4 * relative.correction[i]) * (1 + tilt)),
+      mu: view.mu.map((x, i) => (x + anchor * implied[i]) * (1 + tilt)),
       // Favor quieter legs for gross exposure while retaining the common-factor hedge.
-      v: view.idio.map(x => aversion * x * (0.92 + 0.08 * Math.tanh(2 * sqrt(x) / 0.004 - 2))),
-      // Widen the no-trade band as a position approaches an equal share of the book.
-      k: costs.map((c, i) => c / hold * (1 + 0.45 * min(1, M * abs(held[i])))),
+      v: view.idio.map(x => aversion * x * (0.89 + 0.11 * Math.tanh(2 * sqrt(x) / 0.004 - 2))),
+      k: costs.map((c, i) => c / hold * relative.band[i]),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }

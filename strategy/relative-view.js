@@ -1,122 +1,60 @@
-// Two shared 20 -> 12 -> 1 models, fit offline on 2,560 independently simulated markets.
-// Target: exponentially weighted future relative log drift (36h and 144h decay), in annualized
-// volatility units. Only completed bars enter the features. The first eight inputs are
-// directional, the remaining twelve describe the state. Same coefficients for every pool.
+// Compare recent relative returns with the slower drift forecast. Use the agreement
+// for sizing and for the cost of changing a position, without chasing the last bar.
 import { SYMBOLS } from './universe.js';
 
-const { abs, log, min, max, sqrt, tanh } = Math;
 const M = SYMBOLS.length;
-const YEAR = 93.6; // approx sqrt(365 * 24)
-const MODEL_36 = {
-  W: [
-    [0.161201, 0.181388, 0.001723, -0.061309, 0.059808, 0.130674, -0.108538, 0.259717, 1.138147, 0.198649, 0.054625, 0.462662, -0.430511, -0.081027, -0.488644, 0.168633, -0.176891, 0.667643, 0.265851, -1.676904],
-    [0.10832, 0.005222, -0.215831, -0.040402, 0.081285, -0.037257, 0.092545, -0.177098, -0.301138, 0.149951, 0.104061, 0.369755, -0.945055, -0.065193, 0.173818, -0.200613, -0.113399, 0.318817, 0.178379, -1.144263],
-    [-0.237937, -0.240869, -0.039065, 0.024836, -0.161371, 0.160248, -0.226167, 0.03797, 0.745978, -0.154028, 0.057315, 0.552794, 0.926007, 0.122892, -0.258317, -0.622944, -0.94608, -0.334459, 0.464657, -0.101169],
-    [-0.031458, 0.153643, -0.038752, -0.039273, -0.089969, -0.110383, 0.028346, -0.04091, 0.855032, 0.263929, 0.108555, 0.828, -0.703471, -0.026168, -0.042805, 0.12977, 0.077178, 0.075557, -0.129815, -0.043264],
-    [-0.521752, -0.386758, 0.241778, 0.145201, -0.100033, -0.036216, 0.204544, -0.007571, -0.004606, 0.128573, -0.0601, -0.204054, -0.726269, 0.007859, -0.058724, -0.247082, -0.102739, 0.104677, 0.004727, 0.083076],
-    [0.072899, 0.331247, -0.129637, -0.095104, -0.162325, 0.01541, 0.097561, 0.199587, -0.576469, 0.557638, -0.020228, -0.17498, -0.378681, -0.051311, -0.135119, -0.382658, -0.500018, -0.344457, 0.616108, -0.836648],
-    [-0.003184, 0.608376, 0.061868, -0.000786, -0.21875, -0.026597, 0.15378, -0.181541, -0.729717, 0.222176, 0.037593, 0.009811, 0.093711, -0.049643, 0.339837, 0.500061, -0.625108, -1.125416, 0.480057, -0.563299],
-    [0.02462, 0.404908, -0.057604, 0.03288, -0.014837, -0.070559, 0.053578, -0.016728, 0.648414, -0.064884, -0.332334, -0.203705, 0.240025, -0.375655, 0.083792, -0.179506, 0.505984, 0.049382, -0.253752, -0.890209],
-    [0.560101, 0.345867, -0.083851, -0.013864, -0.053922, 0.017323, 0.024677, 0.060645, 0.102792, 0.014816, -0.010598, 0.219028, 0.609504, 0.274283, 0.082262, -0.235493, 0.36563, 0.598232, 0.206942, 0.424804],
-    [0.155258, 0.017576, -0.175542, -0.244832, -0.342257, 0.229062, 0.222389, -0.133385, -0.279463, -0.06048, 0.114282, -0.141016, -0.337922, -0.024932, 0.058434, 0.148977, -0.238587, 0.193524, 0.063994, -0.273057],
-    [-0.098312, -0.075245, -0.011329, 0.230711, -0.225539, -0.04196, 0.126772, 0.075088, 0.096198, 0.482405, 0.136087, -0.397993, -1.061278, 0.047919, 0.114428, 0.007204, -0.198569, 0.305998, -0.13294, -0.478211],
-    [0.201642, 0.339418, 0.300258, -0.047638, -0.221344, 0.079381, 0.142512, -0.041641, 0.355746, -0.062335, 0.14148, -0.035443, -0.601622, 0.202718, -0.046883, 0.269897, 0.247883, -0.571482, 0.351944, 0.084357],
-  ],
-  bias: [-0.30043, -1.19709, 0.922881, -0.937678, -0.370054, -0.872266, -1.118732, 1.164231, -0.70739, -1.583311, -0.967442, -0.176387],
-  out: [-0.250524, -0.376588, -0.311785, -0.331852, -0.412784, 0.47763, 0.777094, 0.885842, 0.287004, -0.907652, -0.438713, 0.301413],
-};
-const MODEL_144 = {
-  W: [
-    [-0.177861, -0.114392, 0.059924, 0.220975, 0.272104, -0.046033, 0.058021, 0.069568, 0.167781, 0.152301, -0.171505, -0.159304, -0.081015, -0.145395, -0.095382, 0.044992, -0.09768, -0.243042, -0.206484, 0.730124],
-    [-0.147631, -0.396321, 0.18503, -0.036906, 0.057787, -0.006182, -0.01684, 0.04186, 1.08696, -0.126221, -0.11115, -0.053167, -0.13612, -0.01637, 0.840453, -0.299291, 0.210224, -0.253973, 0.169777, -0.50266],
-    [0.270427, 0.148207, -0.034371, -0.185047, 0.315318, -0.059475, -0.156552, 0.037528, -0.047821, 0.214378, -0.069773, -0.622292, -0.242686, -0.103067, 0.031221, 0.447927, 0.577019, 0.535831, -0.156736, 0.501946],
-    [-0.317706, 0.088375, 0.246166, 0.060185, 0.121127, 0.015803, -0.141264, 0.110309, -0.591554, 0.02538, 0.091932, -0.222677, -0.376782, -0.279435, -0.084285, 0.061632, 0.110249, 0.000334, 0.299941, 0.249995],
-    [-0.041732, 0.078885, -0.357827, -0.018012, 0.015383, -0.045616, -0.055046, -0.16326, -0.361438, -0.151674, 0.072873, -0.244542, 0.305098, 0.074762, 0.096134, 0.143309, -0.088274, -0.26192, -0.469279, 2.059698],
-    [0.140775, 0.176978, 0.20069, 0.033115, 0.049667, -0.020591, -0.167739, -0.063079, -0.137675, 0.224401, 0.141895, 0.120375, -0.393658, 0.390702, 0.113691, 0.403136, -1.113809, 0.461699, -0.048556, -1.173952],
-    [-0.303796, -0.4433, -0.105599, 0.048002, 0.135584, -0.056172, -0.050428, 0.01997, -0.192257, 0.033465, -0.08159, -0.021079, -0.419247, -0.22495, -0.158041, -0.012422, -0.564534, 0.104785, 0.135042, -0.225837],
-    [-0.107343, -0.271678, -0.058267, -0.049926, -0.030749, 0.069617, 0.000987, -0.099666, 0.532867, 0.209087, -0.108267, -0.043078, -0.606079, 0.116714, -0.073382, -0.212123, -0.141793, -1.213274, 0.237848, -0.437962],
-    [0.155428, 0.514061, -0.141146, -0.041443, 0.071523, 0.027154, -0.108107, -0.050206, -1.02455, 0.078885, 0.308399, -0.537134, -0.260388, 0.434748, 0.42019, 0.298679, -1.586668, 0.146874, -0.080483, -0.303507],
-    [0.364376, 0.207972, 0.065776, -0.121138, 0.089471, 0.046565, 0.063545, -0.010004, -0.790278, -0.061184, 0.200471, 0.138407, -0.734531, -0.276357, 0.137599, 0.479754, -0.427843, 0.148321, -0.23751, -0.720417],
-    [-0.00195, 0.175296, 0.083766, -0.085908, -0.171269, 0.085367, 0.072636, 0.152872, 0.779734, -0.568168, -0.079682, -0.184258, 0.499165, -0.093884, -0.162243, -0.041841, 0.535806, 0.323855, -0.412713, 1.457017],
-    [0.125905, -0.046591, 0.085076, 0.040668, 0.131634, 0.119192, -0.177661, -0.091347, -0.808236, -0.334856, -0.118761, -0.569064, 0.580158, 0.210741, -0.606591, -0.049901, -0.475472, -0.277554, 0.188507, 0.291815],
-  ],
-  bias: [1.720721, 1.061817, -1.142255, -1.360147, -0.409073, -1.8908, 0.669685, 0.381971, -0.644799, 0.749963, 1.076288, 1.101874],
-  out: [0.42186, -0.409372, 0.281417, 0.550939, 0.201713, 0.893548, -0.375772, -0.30283, 0.302297, 0.263646, 0.676194, 0.21503],
-};
+const { abs, exp, min, sign, sqrt, tanh } = Math;
+const MEMORY = 12; // hours, one normal decision interval
+const DECAY = exp(-1 / MEMORY);
+const YEAR = 8760;
+const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
 
-function predict(features, { W, bias, out }) {
-  const x = features.map(v => min(4, max(-4, v)));
-  let y = 0;
-  for (let j = 0; j < W.length; j++) {
-    let signed = 0, state = bias[j];
-    for (let k = 0; k < 8; k++) signed += W[j][k] * x[k];
-    for (let k = 8; k < x.length; k++) state += W[j][k] * x[k];
-    // Reflect only the directional inputs. A flat history has zero directional edge.
-    y += 2 * out[j] * (tanh(state + signed) - tanh(state - signed));
-  }
-  return y;
-}
-
-const dot = (x, y) => x.reduce((s, a, i) => s + a * y[i], 0);
-
-// Recompute the residual history when the fitted betas and conditional variances change.
-function innovations({ n, r, beta, iv, mv, ok, stress }) {
-  const scores = Array.from({ length: M }, () => [0, 0, 0, 0, 0]);
-  for (let t = 0; t < n; t++) {
-    if (!ok[t]) continue;
-    let num = 0, den = 1 / mv[t];
+// Remove the beta-weighted market move in inverse variance units. The bounded
+// Student score limits the influence of a single jump on the whole next interval.
+function recentScores({ beta, own, n, r, ok }) {
+  const score = new Float64Array(M);
+  const weights = beta.map((b, i) => b / own[i]);
+  const precision = dot(beta, weights);
+  for (let t = Math.max(0, n - 10 * MEMORY); t < n; t++) {
+    const row = t * M;
+    let factor = 0;
+    for (let i = 0; i < M; i++) factor += weights[i] * r[row + i];
+    factor /= precision;
     for (let i = 0; i < M; i++) {
-      const q = t * M + i, w = beta[i] / iv[q];
-      num += w * r[q];
-      den += w * beta[i];
-    }
-    const factor = num / den;
-    for (let i = 0; i < M; i++) {
-      const q = t * M + i, residual = r[q] - beta[i] * factor;
-      const z = residual / sqrt(iv[q]), score = 9 * z / (8 + z * z);
-      const s = scores[i];
-      s[0] = 0.97 * s[0] + score;
-      s[1] = 0.99 * s[1] + score;
-      s[2] += score;
-      if (stress[t]) s[3] += score;
-      s[4] += residual;
+      const z = (r[row + i] - beta[i] * factor) / sqrt(own[i]);
+      // A filled bar makes the factor estimate less reliable for all legs.
+      const reliability = ok[t] ? 1 : 0.5;
+      score[i] = DECAY * score[i] + reliability * 9 * z / (8 + z * z);
     }
   }
-  return scores;
+  return score.map(x => x / sqrt(MEMORY));
 }
 
-export function relativeView(vol, view, ref, elapsed, stressed) {
-  const { beta, market, idio, mu } = view;
-  const sd = idio.map(sqrt), axis = beta.map((b, i) => b / sd[i]);
-  const project = values => {
-    const slope = dot(values, axis) / dot(axis, axis);
-    return values.map((x, i) => x - axis[i] * slope);
+export function relativeView(vol, view, reference, held, elapsed) {
+  const { beta, idio, market, mu } = view;
+  const score = recentScores(vol);
+  const axis = beta.map((b, i) => b / sqrt(idio[i]));
+  const neutral = values => {
+    const scaled = values.map((x, i) => x * sqrt(YEAR / idio[i]));
+    const slope = dot(scaled, axis) / dot(axis, axis);
+    return scaled.map((x, i) => x - slope * axis[i]);
   };
-  const raw = mu.map((m, i) => (m - 0.5 * (idio[i] + beta[i] ** 2 * market)) / sd[i]);
-  const drift = project(raw.map(x => YEAR * x));
-  const simple = project(mu.map((m, i) => YEAR * m / sd[i]));
+  const drift = neutral(mu.map((x, i) => x - 0.5 * (idio[i] + beta[i] ** 2 * market)));
+  const simple = neutral(mu);
+  const alignment = dot(score, drift) / (0.2 + sqrt(dot(drift, drift)));
   const strength = sqrt(dot(simple, simple)) / M;
-  const gross = ref.reduce((s, x) => s + abs(x), 0);
-  const scores = innovations(vol), scale = sqrt(vol.n);
-  const rms = sqrt(scores.reduce((s, x) => s + x[2] ** 2, 0) / M) / scale;
-  const inputs = scores.map(([fast, slow, full, crisis, sum], i) => {
-    const own = sqrt(vol.own[i]);
-    return [
-      drift[i] / 3, raw[i] * 25, ref[i] * sd[i] * 1248, fast * 0.32, slow * 0.18,
-      full / scale, 2 * crisis / scale, sum / (scale * own),
-      log(sd[i] / 0.005), log(vol.hi[i]), log(vol.hm), 10 * (vol.liftNow - 1), stressed,
-      (elapsed - 180) / 230, 2 * (beta[i] - 1), strength - 1, 2 * gross - 1, rms - 1,
-      abs(drift[i]) / 3 - 1, sd[i] / own - 1.4,
-    ];
-  });
-  const fast = project(inputs.map(x => predict(x, MODEL_36)));
-  const slow = project(inputs.map(x => predict(x, MODEL_144)));
-  // Reduce the part of the drift expected to fade before a trade can pay for itself.
-  // Both predictions are market-neutral, so this preserves the original factor forecast.
-  const correction = slow.map((x, i) => (x - fast[i]) * sd[i] / YEAR);
-  const edge = sqrt(dot(fast, fast)) / M;
-  const risk = sqrt(8760 * ref.reduce((s, x, i) => s + x * x * idio[i], 0)) / 0.14;
-  // Increase conviction only to the extent that the reference has room for more risk.
-  const tilt = 0.3 * tanh(edge + 0.5 - 0.5 * risk - 1.1 * gross);
-  return { correction, tilt };
+
+  // Allow less extra exposure when the other sleeves already carry substantial risk.
+  const gross = reference.reduce((s, x) => s + abs(x), 0);
+  const risk = sqrt(YEAR * reference.reduce((s, x, i) => s + x * x * idio[i], 0)) / 0.14;
+  const tilt = 0.27 * tanh(0.25 * alignment + 0.43 * strength + 0.48 - 0.42 * risk - 0.87 * gross);
+
+  // Lean on the reference early. As evidence accumulates, give more weight
+  // to the fitted drift, especially if the reference already takes substantial risk.
+  const anchor = 0.55 + 0.3 * tanh(2.1 - risk - elapsed / 180);
+
+  // Hold confirmed positions through small revisions. When recent returns turn
+  // against us, the buffer falls back toward the actual execution cost.
+  const band = held.map((x, i) => 1 + min(1, M * abs(x)) * (0.55 + 0.32 * tanh(sign(x) * score[i])));
+  return { tilt, band, anchor };
 }
