@@ -18,9 +18,70 @@ const MOVES = SYMBOLS.flatMap((_, i) => [[i, -STEP], [i, STEP]]);
 
 const costOf = (symbol, bar) => (FEE_BPS[symbol] + SLIPPAGE_BPS) / 10000 + bar.c_depth.reduce((sum, d) => sum + REFERENCE_TRADE_USDC / d, 0);
 
+// Allocate a second step relative to the published answer. Start at
+// that answer on every bar, but charge turnover against our actual
+// output. A separate quadratic tracking penalty spreads the scarce
+// deviation budget across symbols when several forecasts agree.
+function createRebalance(flow) {
+  const last = new Float64Array(M);
+  const limit = 0.096;
+  const tickets = SYMBOLS.flatMap((_, i) => [[i, -0.012], [i, 0.012]]);
+
+  function rebalance(base, fees) {
+    const w = base.slice();
+    const risk = 27 * flow.marketVariance() * MARKET_TAIL;
+    for (let pass = 0; pass < 18; pass++) {
+      const gross = w.reduce((q, x) => q + abs(x), 0);
+      const used = w.reduce((q, x, i) => q + abs(x - base[i]), 0);
+      const factor = w.reduce((q, x, i) => q + x * flow.beta[i], 0);
+      const choices = tickets.map(([i, d]) => {
+        const tx = abs(w[i] + d - last[i]) - abs(w[i] - last[i]);
+        const edge = flow.drift[i] * d - fees[i] * tx / 8;
+        const own = 27 * OWN_TAIL * flow.own[i] * d * (w[i] + d / 2);
+        const tracking = 750 * flow.own[i] * d * (w[i] - base[i] + d / 2);
+        const f = d * flow.beta[i];
+        const gain = edge - own - tracking - risk * f * (factor + f / 2);
+        const size = abs(w[i] + d) - abs(w[i]);
+        const move = abs(w[i] + d - base[i]) - abs(w[i] - base[i]);
+        return { i, d, f, gain, size, move };
+      });
+      const trade = chooseStep(choices, 1 - gross, limit - used, risk);
+      if (!trade) break;
+      for (const { i, d } of trade) w[i] += d;
+    }
+    const out = {};
+    for (let i = 0; i < M; i++) {
+      last[i] = trunc(w[i] * GRID) / GRID;
+      if (last[i]) out[SYMBOLS[i]] = last[i];
+    }
+    return out;
+  }
+  return rebalance;
+}
+
+// Simultaneous trades can transfer exposure without exceeding the
+// gross cap. Their joint utility includes the market cross term.
+function chooseStep(moves, room, left, risk) {
+  let best = null, high = 1e-8;
+  for (const a of moves) {
+    if (a.size <= room && a.move <= left + LEAST && a.gain > high) {
+      best = [a];
+      high = a.gain;
+    }
+    for (const b of moves) {
+      if (b.i >= a.i || a.size + b.size > room || a.move + b.move > left + LEAST) continue;
+      const score = (a.gain + b.gain - risk * a.f * b.f) / 2;
+      if (score > high) { best = [a, b]; high = score; }
+    }
+  }
+  return best;
+}
+
 /** `step` takes a closed hour and the answer to it, and returns the answer moved. */
 export function createTilt() {
   const flow = createFlow(), held = new Float64Array(M), tilt = new Float64Array(M);
+
+  const rebalance = createRebalance(flow);
 
   function bookOf(base, w) {
     const book = { base, w, reach: 0, gross: 0, exposure: 0 };
@@ -75,16 +136,15 @@ export function createTilt() {
 
   return {
     step(hour, answer) {
-      const bars = SYMBOLS.map((s) => hour.bars[s]), base = SYMBOLS.map((s) => answer[s] || 0), out = {};
+      const bars = SYMBOLS.map((s) => hour.bars[s]), base = SYMBOLS.map((s) => answer[s] || 0);
       flow.observe(bars.map((b) => log(b.c)), bars.map((b) => log(b.o_depth[0])), bars.map((b) => log(b.c_depth[0])));
       const w = settle(base, SYMBOLS.map((s, i) => costOf(s, bars[i]) / HOLD));
       for (let i = 0; i < M; i++) {
         const q = trunc(w[i] * GRID);
         tilt[i] = w[i] - base[i];
         held[i] = q / GRID;
-        if (q !== 0) out[SYMBOLS[i]] = q / GRID;
       }
-      return out;
+      return rebalance(held, SYMBOLS.map((s, i) => costOf(s, bars[i])));
     },
   };
 }
