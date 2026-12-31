@@ -13,6 +13,7 @@
 //   moved so far against 0.09 an hour. Until 168 bars are closed the head's answer unchanged, with our own book and the
 //   pace counters at zero (the signals are fed from the first bar); on any missing value, the head's answer.
 import { solveTilt } from './drift-solver.js';
+import { createNudge } from './nudge.js';
 import { SYMBOLS } from './universe.js';
 
 const M = SYMBOLS.length;
@@ -200,6 +201,7 @@ function toAnswer(vec) {
 export function createDriftTilt(options = {}) {
   const o = { ...DRIFT_DEFAULTS, ...options };
   const sig = createSignals(o);
+  const nudge = createNudge(sig);
   const prev = new Array(M).fill(0);
   const pace = { sum: 0, n: 0, acts: 0 };
 
@@ -262,6 +264,13 @@ export function createDriftTilt(options = {}) {
     }
     return answer;
   };
-  tilt.guard = pace;
-  return tilt;
+  // The tilt's answer, nudged once more (nudge.js) on every hour with usable bars once enough of them are closed.
+  const nudged = (hour, headAnswer) => {
+    const answer = tilt(hour, headAnswer);
+    if (!barsUsable(hour)) return answer;
+    const ready = sig.bars >= o.minBars && allFinite(sig.alpha) && allFinite(sig.vs);
+    return nudge(hour, answer, SYMBOLS.map((s, i) => costOf(i, hour.bars[s])), ready);
+  };
+  nudged.guard = pace;
+  return nudged;
 }
