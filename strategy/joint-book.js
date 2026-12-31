@@ -4,6 +4,7 @@
 // hedge are settled once, on the result.
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
+import { relativeView } from './relative-view.js';
 import { SYMBOLS } from './universe.js';
 import { barVariance, createVolatility } from './volatility.js';
 
@@ -101,16 +102,23 @@ function impliedReturns(book, { beta, market, idio, shared }) {
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook() {
   const vol = createVolatility(), variance = new Float64Array(M);
-  let held = new Float64Array(M), elapsed = -1, stressed = 0;
+  let held = new Float64Array(M), elapsed = -1, stressed = 0, tilt = 0;
 
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const relative = relativeView(vol, view, reference, elapsed, stressed);
+    // Adjust exposure more slowly than the cross-sectional forecast.
+    tilt = elapsed === 0 ? relative.tilt : 0.8 * tilt + 0.2 * relative.tilt;
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => (x + REFERENCE * implied[i] + 0.4 * relative.correction[i]) * (1 + tilt)),
+      // Favor quieter legs for gross exposure while retaining the common-factor hedge.
+      v: view.idio.map(x => aversion * x * (0.92 + 0.08 * Math.tanh(2 * sqrt(x) / 0.004 - 2))),
+      // Widen the no-trade band as a position approaches an equal share of the book.
+      k: costs.map((c, i) => c / hold * (1 + 0.45 * min(1, M * abs(held[i])))),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
