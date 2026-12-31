@@ -11,6 +11,7 @@ import { solveL1QP } from './optimizer.js';
 import { baseStressCovariance, stressCovariance } from './risk.js';
 import { createTilt } from './tilt.js';
 import { FEE_BPS, REFERENCE_TRADE_USDC, SLIPPAGE_BPS, SYMBOLS } from './universe.js';
+import { createDriftTilt } from './drift-tilt.js';
 
 const M = SYMBOLS.length;
 const GRID = 1000000;
@@ -246,7 +247,8 @@ export function createStrategy() {
   let rawHead = null;
   let book = {};
 
-  return {
+  const driftTilt = createDriftTilt();
+  const headStrategy = {
     onBar(hour) {
       for (let i = 0; i < M; i++) {
         const bar = hour.bars[SYMBOLS[i]];
@@ -274,4 +276,5 @@ export function createStrategy() {
       return overlay.decide(hour.t, costs, tilted, final !== null);
     },
   };
+  return { onBar: (hour) => driftTilt(hour, headStrategy.onBar(hour)) };
 }
