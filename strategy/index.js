@@ -9,6 +9,7 @@ import { createJointBook } from './joint-book.js';
 import { createOverlay } from './overlay.js';
 import { solveL1QP } from './optimizer.js';
 import { baseStressCovariance, stressCovariance } from './risk.js';
+import { createTideStep } from './tide-step.js';
 import { createTilt } from './tilt.js';
 import { FEE_BPS, REFERENCE_TRADE_USDC, SLIPPAGE_BPS, SYMBOLS } from './universe.js';
 import { createDriftTilt } from './drift-tilt.js';
@@ -248,6 +249,7 @@ export function createStrategy() {
   let book = {};
 
   const driftTilt = createDriftTilt();
+  const tideStep = createTideStep();
   const headStrategy = {
     onBar(hour) {
       for (let i = 0; i < M; i++) {
@@ -276,5 +278,5 @@ export function createStrategy() {
       return overlay.decide(hour.t, costs, tilted, final !== null);
     },
   };
-  return { onBar: (hour) => driftTilt(hour, headStrategy.onBar(hour)) };
+  return { onBar: (hour) => tideStep.step(hour, costs, driftTilt(hour, headStrategy.onBar(hour))) };
 }
