@@ -24,11 +24,13 @@ const BLOCK = 6; // hours read as one
 const ROUNDS = 6;
 const LASTING = 0.75; // share of the present phase's excess that the coming days keep on average
 const FADING = 0.0005; // per hour: what an old hour still says about the drift of today
+const FAST_FADING = 0.009; // the same, read with a memory of days rather than months
+const FAST_SHARE = 0.34; // share of the fast reading in the drift handed on
 
 // Adds one hour. The market move is taken out with its own uncertainty, Student weights tame the tails. JITOSOL is read as
 // its move beyond k * SOL, whose shock is its own; score and information are then carried back to both drifts.
-function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }) {
-  const row = t * M, k = link * sqrt(iv[row + JITOSOL] / iv[row + SOL]), keep = exp(-FADING * (n - 1 - t));
+function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }, fading) {
+  const row = t * M, k = link * sqrt(iv[row + JITOSOL] / iv[row + SOL]), keep = exp(-fading * (n - 1 - t));
   const y = r.slice(row, row + M), v = iv.slice(row, row + M), b = beta.slice(), w = new Float64Array(M).fill(1);
   y[JITOSOL] -= k * y[SOL];
   b[JITOSOL] -= k * b[SOL];
@@ -57,7 +59,7 @@ function addHour({ n, r, iv, mv, beta, own }, t, link, { score, info }) {
 }
 
 // Scores and information of the drifts and the bars' log odds of a trend, summed over blocks inside or outside stress.
-function readBlocks(vol, link) {
+function readBlocks(vol, link, fading) {
   const { n, ok, stress, odds } = vol, blocks = [];
   let block = null;
   for (let t = 0; t < n; t++) {
@@ -67,7 +69,7 @@ function readBlocks(vol, link) {
     }
     block.hours++;
     block.odds += odds[t];
-    if (ok[t]) addHour(vol, t, link, block);
+    if (ok[t]) addHour(vol, t, link, block, fading);
   }
   return blocks;
 }
@@ -163,9 +165,9 @@ function fitStrength(blocks, tau) {
   return { mean: drifts.mean, evidence: pass.total - drifts.distance, ahead: 1 + LASTING * (now - 1) };
 }
 
-/** Expected log return per hour of every symbol over the coming days; link: correlation of JITOSOL's and SOL's own shocks. */
-export function driftAhead(vol, link) {
-  const blocks = readBlocks(vol, link), fits = STRENGTHS.map(([tau, share]) => ({ share, ...fitStrength(blocks, tau) }));
+// The drift read at one fading rate.
+function driftAt(vol, link, fading) {
+  const blocks = readBlocks(vol, link, fading), fits = STRENGTHS.map(([tau, share]) => ({ share, ...fitStrength(blocks, tau) }));
   // no drift at all: only the bars speak about the phases
   const none = forward(blocks, { mean: new Float64Array(M), moments: new Float64Array(PACK) }).total;
   const top = fits.reduce((best, f) => max(best, f.evidence), none), mu = new Float64Array(M);
@@ -176,4 +178,12 @@ export function driftAhead(vol, link) {
     for (let i = 0; i < M; i++) mu[i] += weight * ahead * mean[i];
   }
   return mu.map((x, i) => x * sqrt(vol.own[i] / YEAR) / all);
+}
+
+/** Expected log return per hour of every symbol over the coming days; link: correlation of JITOSOL's and SOL's own
+ * shocks. The head's slow reading is kept, and a share of a fast reading is mixed in: an old hour says less about
+ * today's drift than the head allows, so the drift is also read with a memory of days and the two are averaged. */
+export function driftAhead(vol, link) {
+  const slow = driftAt(vol, link, FADING), fast = driftAt(vol, link, FAST_FADING);
+  return slow.map((x, i) => x + FAST_SHARE * (fast[i] - x));
 }
