@@ -4,6 +4,7 @@
 // hedge are settled once, on the result.
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
+import { createShockSignal, tradeBands } from './shock-evidence.js';
 import { SYMBOLS } from './universe.js';
 import { barVariance, createVolatility } from './volatility.js';
 
@@ -101,16 +102,26 @@ function impliedReturns(book, { beta, market, idio, shared }) {
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook() {
   const vol = createVolatility(), variance = new Float64Array(M);
+  const assess = createShockSignal();
   let held = new Float64Array(M), elapsed = -1, stressed = 0;
 
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const { correction, forecast: relative, multiplier } = assess(vol, view, reference);
     const aversion = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]), v: view.idio.map((x) => aversion * x), k: costs.map((c) => c / hold),
+      mu: view.mu.map((x, i) => (x + REFERENCE * implied[i] + correction[i]) * multiplier),
+      // Prefer cheaper, quieter legs when allocating exposure. The factor
+      // and pair charges stay unchanged, and the discount is capped.
+      v: view.idio.map((x, i) => {
+        const quiet = min(1, 0.000012 / x);
+        const liquid = min(1, 0.0045 / costs[i]);
+        return aversion * x * (0.94 - 0.15 * quiet * liquid);
+      }),
+      k: tradeBands(vol, view, relative, held, costs, hold),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     });
   }
