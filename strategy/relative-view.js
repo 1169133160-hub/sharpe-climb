@@ -1,60 +1,45 @@
-// Compare recent relative returns with the slower drift forecast. Use the agreement
-// for sizing and for the cost of changing a position, without chasing the last bar.
-import { SYMBOLS } from './universe.js';
-
-const M = SYMBOLS.length;
-const { abs, exp, min, sign, sqrt, tanh } = Math;
-const MEMORY = 12; // hours, one normal decision interval
-const DECAY = exp(-1 / MEMORY);
+// Estimate when it is worth paying to trade. All rates are per hour and all
+// positions are fractions of the book. The only history is local to one path.
+const { abs, cbrt, max, min, sqrt, tanh } = Math;
 const YEAR = 8760;
-const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+const PRIOR_HOURS = 240;
+const STRESS_COST = 3.6;
+const dot = (x, y) => x.reduce((s, a, i) => s + a * y[i], 0);
 
-// Remove the beta-weighted market move in inverse variance units. The bounded
-// Student score limits the influence of a single jump on the whole next interval.
-function recentScores({ beta, own, n, r, ok }) {
-  const score = new Float64Array(M);
-  const weights = beta.map((b, i) => b / own[i]);
-  const precision = dot(beta, weights);
-  for (let t = Math.max(0, n - 10 * MEMORY); t < n; t++) {
-    const row = t * M;
-    let factor = 0;
-    for (let i = 0; i < M; i++) factor += weights[i] * r[row + i];
-    factor /= precision;
-    for (let i = 0; i < M; i++) {
-      const z = (r[row + i] - beta[i] * factor) / sqrt(own[i]);
-      // A filled bar makes the factor estimate less reliable for all legs.
-      const reliability = ok[t] ? 1 : 0.5;
-      score[i] = DECAY * score[i] + reliability * 9 * z / (8 + z * z);
-    }
-  }
-  return score.map(x => x / sqrt(MEMORY));
+// Project the expected returns off the market in units of residual volatility.
+function strength({ mu, beta, idio }) {
+  const scaled = mu.map((x, i) => x / sqrt(idio[i]));
+  const axis = beta.map((b, i) => b / sqrt(idio[i]));
+  const slope = dot(scaled, axis) / dot(axis, axis);
+  const residual = scaled.map((x, i) => x - slope * axis[i]);
+  return sqrt(YEAR * dot(residual, residual)) / mu.length;
 }
 
-export function relativeView(vol, view, reference, held, elapsed) {
-  const { beta, idio, market, mu } = view;
-  const score = recentScores(vol);
-  const axis = beta.map((b, i) => b / sqrt(idio[i]));
-  const neutral = values => {
-    const scaled = values.map((x, i) => x * sqrt(YEAR / idio[i]));
-    const slope = dot(scaled, axis) / dot(axis, axis);
-    return scaled.map((x, i) => x - slope * axis[i]);
+// For a diffusing forecast, a band of width b takes about b^2 / variance
+// hours to cross. Balancing the accumulated edge against the fee gives a
+// cube-root boundary. The forecast becomes more stable as observations accrue.
+function boundary(cost, ownVariance, hours, inventory, impliedEdge, stressed, left) {
+  const uncertainty = 1.8 * sqrt(ownVariance) / (hours + PRIOR_HOURS);
+  const hurdle = cbrt(1.5 * cost * uncertainty * uncertainty);
+  const coverage = abs(impliedEdge) / hurdle;
+  const support = 1 - 0.26 * tanh(coverage - 1);
+  const friction = (0.74 + 0.57 * inventory) * (stressed ? STRESS_COST : 1);
+  // Even a well-supported trade needs to earn its fee before the window ends.
+  return max(cost / left, hurdle * support * friction);
+}
+
+export function createTradingRule() {
+  let load, conviction;
+  return function priceTrades(vol, view, reference, held, costs, implied, stressed, left, riskPrice) {
+    const risk = sqrt(YEAR * reference.reduce((s, x, i) => s + x * x * view.idio[i], 0)) / 0.14;
+    const gross = reference.reduce((s, x) => s + abs(x), 0);
+    const pressure = tanh(1.35 * (risk - 0.9) + 4 * (vol.liftNow - 1) + 0.65 * (gross - 0.55));
+    const opportunity = tanh(strength(view) - risk + 0.32);
+    load = load === undefined ? pressure : 0.85 * load + 0.15 * pressure;
+    conviction = conviction === undefined ? opportunity : 0.87 * conviction + 0.13 * opportunity;
+    const k = costs.map((c, i) => boundary(
+      c, vol.own[i], vol.n, min(1, held.length * abs(held[i])), riskPrice * implied[i], stressed, left,
+    ));
+    return { k, anchor: 32 - 26 * load, scale: 1 + 0.25 * conviction };
   };
-  const drift = neutral(mu.map((x, i) => x - 0.5 * (idio[i] + beta[i] ** 2 * market)));
-  const simple = neutral(mu);
-  const alignment = dot(score, drift) / (0.2 + sqrt(dot(drift, drift)));
-  const strength = sqrt(dot(simple, simple)) / M;
-
-  // Allow less extra exposure when the other sleeves already carry substantial risk.
-  const gross = reference.reduce((s, x) => s + abs(x), 0);
-  const risk = sqrt(YEAR * reference.reduce((s, x, i) => s + x * x * idio[i], 0)) / 0.14;
-  const tilt = 0.27 * tanh(0.25 * alignment + 0.43 * strength + 0.48 - 0.42 * risk - 0.87 * gross);
-
-  // Lean on the reference early. As evidence accumulates, give more weight
-  // to the fitted drift, especially if the reference already takes substantial risk.
-  const anchor = 0.55 + 0.3 * tanh(2.1 - risk - elapsed / 180);
-
-  // Hold confirmed positions through small revisions. When recent returns turn
-  // against us, the buffer falls back toward the actual execution cost.
-  const band = held.map((x, i) => 1 + min(1, M * abs(x)) * (0.55 + 0.32 * tanh(sign(x) * score[i])));
-  return { tilt, band, anchor };
 }
