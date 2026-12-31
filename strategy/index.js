@@ -6,6 +6,7 @@ import { applyAdaptiveBand, stepChallengerQP } from './challenger.js';
 import { createChallengerState, snapshotPreDrift, updateChallengerState } from './challenger-state.js';
 import { createDriftState, driftAlpha, driftConfidence, updateDriftState } from './drift.js';
 import { createJointBook } from './joint-book.js';
+import { createOverlay } from './overlay.js';
 import { solveL1QP } from './optimizer.js';
 import { baseStressCovariance, stressCovariance } from './risk.js';
 import { createTilt } from './tilt.js';
@@ -231,6 +232,7 @@ function blendReference(holder, drift, headVec, chalVec, weight, costs, tUse, la
 export function createStrategy() {
   const joint = createJointBook();
   const tilt = createTilt();
+  const overlay = createOverlay();
   const estimate = createForecast(joint);
   const execute = createExecution();
   const baseline = createBaselineSleeve();
@@ -253,6 +255,7 @@ export function createStrategy() {
         costs[i] = estimateCost(SYMBOLS[i], bar);
       }
       const forecast = estimate(hour, lp);
+      overlay.observe(hour, lp);
       const barsBefore = baseline.drift.bars;
       snapshotPreDrift(chal, baseline.drift);
       const qpTrig = baseline.step(hour, cNow, lp, costs);
@@ -267,7 +270,8 @@ export function createStrategy() {
         book = quantiseWeights(execute(forecast, reference, rawHead, costs, hour.t));
       }
       const final = joint.decide((hour.t / HOUR_MS) % 24, costs, book);
-      return tilt.step(hour, final ? quantiseWeights(final) : book);
+      const tilted = tilt.step(hour, final ? quantiseWeights(final) : book);
+      return overlay.decide(hour.t, costs, tilted, final !== null);
     },
   };
 }
